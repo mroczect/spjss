@@ -183,8 +183,8 @@ is skipped unless `iscc` or `wine` is available.
 Push a tag:
 
 ```bash
-git tag v0.3.3
-git push origin v0.3.3
+git tag vvdb47e5bdff5cfb4e28f551e2d5d2408337c71853-dev
+git push origin vvdb47e5bdff5cfb4e28f551e2d5d2408337c71853-dev
 ```
 
 The `release` workflow builds `spjss.exe` and `spjss-setup-<version>.exe`,

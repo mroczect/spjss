@@ -453,7 +453,7 @@ wheels = [
 
 [[package]]
 name = "spjss"
-version = "0.3.3"
+version = "vdb47e5bdff5cfb4e28f551e2d5d2408337c71853-dev"
 source = { editable = "." }
 dependencies = [
     { name = "keyring" },

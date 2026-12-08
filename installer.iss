@@ -2,7 +2,7 @@
 ; build: iscc installer.iss
 
 #define AppName "spjss"
-#define AppVersion "0.3.3"
+#define AppVersion "vdb47e5bdff5cfb4e28f551e2d5d2408337c71853-dev"
 #define AppPublisher "mroczect"
 #define AppURL "https://github.com/mroczect/spjss"
 #define AppExeName "spjss.exe"

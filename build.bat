@@ -12,7 +12,7 @@ if not exist installer_out mkdir installer_out
 iscc installer.iss || goto :err
 
 echo.
-echo done: installer_out\spjss-setup-0.3.3.exe
+echo done: installer_out\spjss-setup-vdb47e5bdff5cfb4e28f551e2d5d2408337c71853-dev.exe
 exit /b 0
 
 :err
