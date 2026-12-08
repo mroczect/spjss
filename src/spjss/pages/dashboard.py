@@ -639,8 +639,8 @@ class DashboardPage(Page):
             password=s["password"],
             insecure_ssl=s["insecure_ssl"],
         )
-        customer_regex=s.get("customer_regex") or None,
-        perjanjian_regex=s.get("perjanjian_regex") or None,
+        customer_regex = (s.get("customer_regex") or None,)
+        perjanjian_regex = (s.get("perjanjian_regex") or None,)
         self.app.queue.put(("run.login", None))
         try:
             client.authenticate()
@@ -661,6 +661,8 @@ class DashboardPage(Page):
                 overwrite=s["overwrite"],
                 filename_template=s.get("filename_template", DEFAULT_FILENAME_TEMPLATE),
                 customer_regex=s.get("customer_regex") or None,
+                perjanjian_regex=s.get("perjanjian_regex") or None,
+                build_index=True,  # <--- Tambahkan ini
                 on_progress=lambda i, t, r: self.app.queue.put(
                     ("run.progress", (i, t, r))
                 ),
@@ -702,7 +704,9 @@ class DashboardPage(Page):
                     self._log(f"[{i}/{total}] {r.name}  skipped (already exists)")
                 else:
                     kb = r.bytes / 1024.0
-                    tag = " ".join(x for x in (getattr(r, "perjanjian", None), r.customer) if x)
+                    tag = " ".join(
+                        x for x in (getattr(r, "perjanjian", None), r.customer) if x
+                    )
                     if getattr(r, "extraction_failed", False):
                         self._log(
                             f"[{i}/{total}] {r.name}  ok  {kb:.1f} KB  "

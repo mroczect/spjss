@@ -25,6 +25,7 @@ DEFAULT_FILENAME_TEMPLATE = "{name}"
 MAX_FILENAME_LEN = 200
 PDF_MAGIC = b"%PDF-"
 NAME_CACHE_FILE = ".spjss_names.json"
+INDEX_FILE = "index.json"  # <--- File router baru
 
 
 @dataclass
@@ -125,12 +126,10 @@ def _safe_filename(name: str) -> str:
 
 _STRING_FORMATTER = __import__("string").Formatter()
 
-# field yang butuh ekstraksi dari teks PDF
 _EXTRACTABLE_FIELDS = ("customer", "perjanjian")
 
 
 def _template_fields(template: str) -> set[str]:
-    """Field ekstraksi yang dipakai template: {customer} dan/atau {perjanjian}."""
     used: set[str] = set()
     if not template:
         return used
@@ -159,7 +158,6 @@ def _render_filename(
         out = tmpl.format(**values)
     except (KeyError, IndexError, ValueError) as e:
         raise ValueError(f"template nama file tidak valid: {tmpl!r} ({e})")
-    # rapikan spasi ganda kalau ada field yang kosong
     return re.sub(r"\s+", " ", out).strip()
 
 
@@ -176,7 +174,6 @@ _DEFAULT_CUSTOMER_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-# "perjanjian nomor OD-26-6003-0001667-0001"
 _PERJANJIAN_RE = re.compile(
     r"perjanjian\s+(?:nomor|no\.?|number)?\s*[:=]?\s*"
     r"([A-Za-z0-9][A-Za-z0-9._\-/]*)",
@@ -207,13 +204,11 @@ def _extract_fields(
     pdf_bytes: bytes,
     custom_pattern: str | None = None,
 ) -> dict[str, str | None]:
-    """Ambil {customer} dan {perjanjian} dari teks PDF."""
     out: dict[str, str | None] = {"customer": None, "perjanjian": None}
     text = _extract_pdf_text(pdf_bytes)
     if not text:
         return out
 
-    # customer: regex kustom dulu, baru pola default
     if custom_pattern:
         try:
             rx = re.compile(custom_pattern, re.MULTILINE | re.IGNORECASE)
@@ -234,13 +229,14 @@ def _extract_fields(
                     out["customer"] = cleaned
                     break
 
-    # perjanjian
     m = _PERJANJIAN_RE.search(text)
     if m:
         out["perjanjian"] = m.group(1).strip().strip(".,;:")
 
     return out
 
+
+# ── Cache & Index helpers ───────────────────────────────────────────
 
 def _load_name_cache(out_dir: Path) -> dict[str, dict]:
     p = out_dir / NAME_CACHE_FILE
@@ -254,7 +250,7 @@ def _load_name_cache(out_dir: Path) -> dict[str, dict]:
         return {}
     cache: dict[str, dict] = {}
     for k, v in data.items():
-        if isinstance(v, str):  # format lama: cuma customer
+        if isinstance(v, str):
             cache[str(k)] = {"customer": v, "perjanjian": None}
         elif isinstance(v, dict):
             cache[str(k)] = {
@@ -275,6 +271,33 @@ def _save_name_cache(out_dir: Path, cache: dict[str, dict]) -> None:
     except Exception:
         pass
 
+
+def _load_index(out_dir: Path) -> dict[str, str]:
+    p = out_dir / INDEX_FILE
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text("utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def _save_index(out_dir: Path, index: dict[str, str]) -> None:
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p = out_dir / INDEX_FILE
+        p.write_text(
+            json.dumps(index, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+# ── Core download logic ─────────────────────────────────────────────
 
 def _looks_like_pdf(data: bytes) -> bool:
     return len(data) >= len(PDF_MAGIC) and data.startswith(PDF_MAGIC)
@@ -305,6 +328,8 @@ def download_one(
     filename_template: str = DEFAULT_FILENAME_TEMPLATE,
     customer_regex: str | None = None,
     perjanjian_regex: str | None = None,
+    build_index: bool = True,
+    index: dict[str, str] | None = None,
 ) -> DownloadResult:
     if not doctype or not doctype.strip():
         raise ValueError("doctype tidak boleh kosong")
@@ -313,7 +338,16 @@ def download_one(
 
     out_dir = Path(out_dir)
     fmt_effective = fmt.strip() if fmt else DEFAULT_PRINT_FORMAT
+    
+    # Jika build_index aktif, paksa ekstraksi perjanjian
     fields = _template_fields(filename_template)
+    if build_index:
+        fields.add("perjanjian")
+
+    def _record_index(perjanjian: str | None, dest: Path) -> None:
+        if build_index and perjanjian and index is not None:
+            index[perjanjian] = str(dest)
+            _save_index(out_dir, index)
 
     # ── tanpa field ekstraksi: cukup ID, cek skip tanpa download ──
     if not fields:
@@ -332,7 +366,7 @@ def download_one(
                 error="skip (sudah ada)", skipped=True,
             )
 
-    # ── coba cache dulu (biar nggak parse PDF ulang) ──
+    # ── coba cache dulu ──
     cache: dict[str, dict] = {}
     if fields:
         cache = _load_name_cache(out_dir)
@@ -350,6 +384,7 @@ def download_one(
                         size = dest.stat().st_size
                     except OSError:
                         size = 0
+                    _record_index(entry.get("perjanjian"), dest)
                     return DownloadResult(
                         name=name, ok=True, path=dest, bytes=size,
                         error="skip (sudah ada)", skipped=True,
@@ -425,6 +460,7 @@ def download_one(
         if fields and not extraction_failed:
             cache[name] = {"customer": customer, "perjanjian": perjanjian}
             _save_name_cache(out_dir, cache)
+        _record_index(perjanjian, dest)
         return DownloadResult(
             name=name, ok=True, path=dest, bytes=size,
             error="skip (sudah ada)", skipped=True,
@@ -460,6 +496,8 @@ def download_one(
         cache[name] = {"customer": customer, "perjanjian": perjanjian}
         _save_name_cache(out_dir, cache)
 
+    _record_index(perjanjian, dest)
+
     return DownloadResult(
         name=name, ok=True, path=dest, bytes=len(data),
         customer=customer, perjanjian=perjanjian,
@@ -493,6 +531,7 @@ def download_range(
     filename_template: str = DEFAULT_FILENAME_TEMPLATE,
     customer_regex: str | None = None,
     perjanjian_regex: str | None = None,
+    build_index: bool = True,
     on_progress: Callable[[int, int, DownloadResult], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> BatchSummary:
@@ -501,6 +540,11 @@ def download_range(
     summary = BatchSummary(total=total)
     if delay_ms < 0:
         delay_ms = 0
+
+    index: dict[str, str] = {}
+    if build_index:
+        index = _load_index(out_dir)
+
     for i, name in enumerate(names_list, 1):
         if should_stop and should_stop():
             summary.aborted = True
@@ -516,6 +560,8 @@ def download_range(
             filename_template=filename_template,
             customer_regex=customer_regex,
             perjanjian_regex=perjanjian_regex,
+            build_index=build_index,
+            index=index,
         )
         summary.results.append(result)
         if result.ok and result.skipped:
