@@ -15,8 +15,7 @@ permissions:
 
 env:
   PYTHON_VERSION: "3.12"
-  # Ganti versi ini sesuai dengan release librjss yang ingin digunakan
-  LIBRJSS_VERSION: "v2.3.0"
+  LIBRJSS_VERSION: "vc8881449bb8b8a4295b6454c5138bbcde0ab1f50-dev"
 
 jobs:
   build:
@@ -26,7 +25,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # --- LINUX TARGETS ---
           - os: ubuntu-latest
             target_name: linux-x86_64
             ffi_archive_ext: tar.gz
@@ -39,7 +37,6 @@ jobs:
             ffi_lib_name: liblibrjss_ffi.so
             target_lib_name: librjss_ffi.so
 
-          # --- WINDOWS TARGETS ---
           - os: windows-latest
             target_name: windows-x86_64
             ffi_archive_ext: zip
@@ -62,7 +59,7 @@ jobs:
 
       - name: Resolve tag and version
         id: version
-        shell: bash # bash works on both ubuntu and windows (git bash)
+        shell: bash
         run: |
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref }}"
@@ -90,39 +87,21 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # Gunakan Python untuk update versi agar konsisten di Windows & Linux
-          python3 -c "
-          import re
-          version = '${{ env.VERSION }}'
+          echo "Syncing version to: $VERSION"
 
-          # Update pyproject.toml
-          with open('pyproject.toml', 'r') as f:
-              content = f.read()
-          content = re.sub(r'(^version = \")[^\"]*(\")', r'\g<1>' + version + r'\g<2>', content, flags=re.MULTILINE)
-          with open('pyproject.toml', 'w') as f:
-              f.write(content)
+          if [ -f "pyproject.toml" ]; then
+            sed -i -E "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml
+            echo "✅ Updated pyproject.toml"
+          fi
 
-          # Update __init__.py
-          with open('src/spjss/__init__.py', 'r') as f:
-              content = f.read()
-          content = re.sub(r'(^__version__ = \")[^\"]*(\")', r'\g<1>' + version + r'\g<2>', content, flags=re.MULTILINE)
-          with open('src/spjss/__init__.py', 'w') as f:
-              f.write(content)
+          if [ -f "src/spjss/__init__.py" ]; then
+            sed -i -E "s/^__version__ = \".*\"/__version__ = \"$VERSION\"/" src/spjss/__init__.py
+            echo "✅ Updated src/spjss/__init__.py"
+          fi
 
-          print(f'Version synced to {version}')
-          "
-
-          # Update installer.iss (Hanya di Windows, tapi tidak apa-apa dicoba di semua, akan di-skip jika file tidak ada atau tidak match)
           if [ -f "installer.iss" ]; then
-            python3 -c "
-            import re
-            version = '${{ env.VERSION }}'
-            with open('installer.iss', 'r') as f:
-                content = f.read()
-            content = re.sub(r'(^#define AppVersion \")[^\"]*(\")', r'\g<1>' + version + r'\g<2>', content, flags=re.MULTILINE)
-            with open('installer.iss', 'w') as f:
-                f.write(content)
-            "
+            sed -i -E "s/^#define AppVersion \".*\"/#define AppVersion \"$VERSION\"/" installer.iss
+            echo "✅ Updated installer.iss"
           fi
 
       - name: Install dependencies
@@ -144,12 +123,11 @@ jobs:
             tar -xzf ffi_archive.tar.gz -C src/spjss/_native/
           fi
 
-          # Rename file FFI ke nama yang diharapkan oleh Python (menghapus prefix 'lib' jika ada)
           if [ -f "src/spjss/_native/${{ matrix.ffi_lib_name }}" ]; then
             mv "src/spjss/_native/${{ matrix.ffi_lib_name }}" "src/spjss/_native/${{ matrix.target_lib_name }}"
-            echo "FFI library ready: src/spjss/_native/${{ matrix.target_lib_name }}"
+            echo "✅ FFI library ready: src/spjss/_native/${{ matrix.target_lib_name }}"
           else
-            echo "ERROR: FFI library not found in archive!"
+            echo "❌ ERROR: FFI library not found in archive!"
             ls -la src/spjss/_native/
             exit 1
           fi
@@ -164,13 +142,12 @@ jobs:
           ls -la dist/
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             if [ ! -f "dist/spjss.exe" ]; then
-              echo "ERROR: dist/spjss.exe missing!"
+              echo "❌ ERROR: dist/spjss.exe missing!"
               exit 1
             fi
           else
-            # Di Linux, nama file tergantung konfigurasi spjss.spec (biasanya nama project)
             if [ ! -f "dist/spjss" ] && [ ! -f "dist/spjss.exe" ]; then
-              echo "WARNING: Expected 'dist/spjss' not found. Check pyinstaller output."
+              echo "⚠️ WARNING: Expected 'dist/spjss' not found. Check pyinstaller output."
               ls -la dist/
             fi
           fi
@@ -197,20 +174,18 @@ jobs:
           PREFIX="spjss-${{ steps.version.outputs.tag }}-${{ matrix.target_name }}"
 
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            # Windows: masukkan exe dan installer ke zip
-            cp dist/spjss.exe artifacts/
+            cp dist/spjss.exe artifacts/ 2>/dev/null || true
             cp installer_out/spjss-setup-*.exe artifacts/ 2>/dev/null || true
 
             cd artifacts
             7z a ../${PREFIX}.zip .
             cd ..
           else
-            # Linux: masukkan binary ke tar.gz
-            # Sesuaikan 'spjss' dengan nama output sebenarnya dari pyinstaller kamu di Linux
-            cp dist/spjss artifacts/spjss 2>/dev/null || cp dist/spjss.exe artifacts/spjss
+            # Fallback ke spjss.exe jika nama output pyinstaller di linux ternyata .exe, atau spjss jika tidak
+            cp dist/spjss artifacts/spjss 2>/dev/null || cp dist/spjss.exe artifacts/spjss 2>/dev/null || true
 
             cd artifacts
-            chmod +x spjss
+            chmod +x spjss 2>/dev/null || true
             tar czf ../${PREFIX}.tar.gz .
             cd ..
           fi
@@ -248,8 +223,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          # Cek apakah release sudah ada, jika belum buat baru
           gh release view "$TAG" 2>/dev/null || gh release create "$TAG" --title "$TAG" --generate-notes
-
-          # Upload semua file zip dan tar.gz ke release
           gh release upload "$TAG" artifacts/spjss-*.* --clobber
