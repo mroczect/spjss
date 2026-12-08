@@ -23,6 +23,8 @@ DEFAULTS: dict = {
     "notify_on_finish": True,
     "_skipped_version": "",
     "last_update_check": 0,
+    "customer_regex": "",
+    "perjanjian_regex": "",
 }
 
 FIELDS_PERSISTED = tuple(DEFAULTS.keys())

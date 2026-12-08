@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import io
@@ -11,7 +10,6 @@ from pathlib import Path
 
 from ._native import JssError, RjssClient
 
-
 try:
     from pypdf import PdfReader as _PdfReader  # type: ignore
 except ImportError:
@@ -20,8 +18,6 @@ except ImportError:
     except ImportError:
         _PdfReader = None  # type: ignore
 
-
-
 DEFAULT_PRINT_FORMAT = "Standard"
 DEFAULT_MAX_RANGE = 1000
 DEFAULT_DELAY_MS = 300
@@ -29,8 +25,6 @@ DEFAULT_FILENAME_TEMPLATE = "{name}"
 MAX_FILENAME_LEN = 200
 PDF_MAGIC = b"%PDF-"
 NAME_CACHE_FILE = ".spjss_names.json"
-
-
 
 
 @dataclass
@@ -42,6 +36,7 @@ class DownloadResult:
     bytes: int = 0
     skipped: bool = False
     customer: str | None = None
+    perjanjian: str | None = None
     extraction_failed: bool = False
 
     @property
@@ -53,11 +48,10 @@ class DownloadResult:
             return f"{self.name}: skip (sudah ada)"
         if self.ok:
             kb = self.bytes / 1024.0
-            tag = f" [{self.customer}]" if self.customer else ""
+            tag = " ".join(x for x in (self.perjanjian, self.customer) if x)
+            tag = f" [{tag}]" if tag else ""
             return f"{self.name}: ok ({kb:.1f} KB){tag}"
         return f"{self.name}: gagal ({self.error})"
-
-
 
 
 def _split_id(value: str) -> tuple[str, int]:
@@ -87,24 +81,19 @@ def expand_range(
         raise ValueError("Start ID wajib diisi.")
     if not end:
         raise ValueError("End ID wajib diisi.")
-
     p1, n1 = _split_id(start)
     p2, n2 = _split_id(end)
-
     if p1 != p2:
         raise ValueError(f"prefix Start dan End harus sama: {p1!r} vs {p2!r}")
     if n1 > n2:
         raise ValueError(f"Start ({n1}) lebih besar dari End ({n2}). Tukar posisinya.")
-
     count = n2 - n1 + 1
     if max_items > 0 and count > max_items:
         raise ValueError(
             f"rentang terlalu besar: {count} dokumen (maksimum {max_items} per batch)"
         )
-
     width = max(len(str(n1)), len(str(n2)))
     return [f"{p1}{n:0{width}d}" for n in range(n1, n2 + 1)]
-
 
 
 _FORBIDDEN_CHARS = set('<>:"/\\|?*')
@@ -121,13 +110,9 @@ def _safe_filename(name: str) -> str:
     stem = "".join(cleaned).strip().rstrip(".")
     if not stem:
         raise ValueError(f"nama dokumen tidak valid: {name!r}")
-
     upper = stem.upper()
     reserved = {
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
+        "CON", "PRN", "AUX", "NUL",
         *(f"COM{i}" for i in range(1, 10)),
         *(f"LPT{i}" for i in range(1, 10)),
     }
@@ -138,37 +123,44 @@ def _safe_filename(name: str) -> str:
     return stem
 
 
-
 _STRING_FORMATTER = __import__("string").Formatter()
 
+# field yang butuh ekstraksi dari teks PDF
+_EXTRACTABLE_FIELDS = ("customer", "perjanjian")
 
-def _template_uses_customer(template: str) -> bool:
+
+def _template_fields(template: str) -> set[str]:
+    """Field ekstraksi yang dipakai template: {customer} dan/atau {perjanjian}."""
+    used: set[str] = set()
     if not template:
-        return False
+        return used
     try:
         for _, field_name, _, _ in _STRING_FORMATTER.parse(template):
-            if field_name == "customer":
-                return True
+            if field_name in _EXTRACTABLE_FIELDS:
+                used.add(field_name)
     except Exception:
         pass
-    return False
+    return used
 
 
 def _render_filename(
     template: str,
     name: str,
     customer: str | None = None,
+    perjanjian: str | None = None,
 ) -> str:
     tmpl = (template or "").strip() or DEFAULT_FILENAME_TEMPLATE
     values = {
         "name": name,
-        "customer": customer if customer is not None else "",
+        "customer": customer or "",
+        "perjanjian": perjanjian or "",
     }
     try:
-        return tmpl.format(**values)
+        out = tmpl.format(**values)
     except (KeyError, IndexError, ValueError) as e:
         raise ValueError(f"template nama file tidak valid: {tmpl!r} ({e})")
-
+    # rapikan spasi ganda kalau ada field yang kosong
+    return re.sub(r"\s+", " ", out).strip()
 
 
 _DEFAULT_CUSTOMER_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -182,6 +174,13 @@ _DEFAULT_CUSTOMER_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"Bapak\s*/\s*Ibu\s+([^\n\r]{1,80})",
         re.IGNORECASE,
     ),
+)
+
+# "perjanjian nomor OD-26-6003-0001667-0001"
+_PERJANJIAN_RE = re.compile(
+    r"perjanjian\s+(?:nomor|no\.?|number)?\s*[:=]?\s*"
+    r"([A-Za-z0-9][A-Za-z0-9._\-/]*)",
+    re.IGNORECASE,
 )
 
 
@@ -204,14 +203,17 @@ def _extract_pdf_text(pdf_bytes: bytes) -> str | None:
     return "\n".join(parts)
 
 
-def _extract_customer_name(
+def _extract_fields(
     pdf_bytes: bytes,
     custom_pattern: str | None = None,
-) -> str | None:
+) -> dict[str, str | None]:
+    """Ambil {customer} dan {perjanjian} dari teks PDF."""
+    out: dict[str, str | None] = {"customer": None, "perjanjian": None}
     text = _extract_pdf_text(pdf_bytes)
     if not text:
-        return None
+        return out
 
+    # customer: regex kustom dulu, baru pola default
     if custom_pattern:
         try:
             rx = re.compile(custom_pattern, re.MULTILINE | re.IGNORECASE)
@@ -220,23 +222,27 @@ def _extract_customer_name(
                 captured = m.group(1) if m.groups() else m.group(0)
                 cleaned = captured.strip().strip(".,;:")
                 if cleaned:
-                    return cleaned
+                    out["customer"] = cleaned
         except re.error:
             pass
+    if not out["customer"]:
+        for rx in _DEFAULT_CUSTOMER_PATTERNS:
+            m = rx.search(text)
+            if m:
+                cleaned = re.sub(r"\s+", " ", m.group(1).strip().strip(".,;:"))
+                if cleaned:
+                    out["customer"] = cleaned
+                    break
 
-    for rx in _DEFAULT_CUSTOMER_PATTERNS:
-        m = rx.search(text)
-        if m:
-            cleaned = m.group(1).strip().strip(".,;:")
-            cleaned = re.sub(r"\s+", " ", cleaned)
-            if cleaned:
-                return cleaned
-    return None
+    # perjanjian
+    m = _PERJANJIAN_RE.search(text)
+    if m:
+        out["perjanjian"] = m.group(1).strip().strip(".,;:")
+
+    return out
 
 
-
-
-def _load_name_cache(out_dir: Path) -> dict[str, str]:
+def _load_name_cache(out_dir: Path) -> dict[str, dict]:
     p = out_dir / NAME_CACHE_FILE
     if not p.is_file():
         return {}
@@ -246,10 +252,19 @@ def _load_name_cache(out_dir: Path) -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): str(v) for k, v in data.items()}
+    cache: dict[str, dict] = {}
+    for k, v in data.items():
+        if isinstance(v, str):  # format lama: cuma customer
+            cache[str(k)] = {"customer": v, "perjanjian": None}
+        elif isinstance(v, dict):
+            cache[str(k)] = {
+                "customer": v.get("customer"),
+                "perjanjian": v.get("perjanjian"),
+            }
+    return cache
 
 
-def _save_name_cache(out_dir: Path, cache: dict[str, str]) -> None:
+def _save_name_cache(out_dir: Path, cache: dict[str, dict]) -> None:
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         p = out_dir / NAME_CACHE_FILE
@@ -259,8 +274,6 @@ def _save_name_cache(out_dir: Path, cache: dict[str, str]) -> None:
         )
     except Exception:
         pass
-
-
 
 
 def _looks_like_pdf(data: bytes) -> bool:
@@ -281,8 +294,6 @@ def _error_snippet(data: bytes, limit: int = 120) -> str:
     return text
 
 
-
-
 def download_one(
     client: RjssClient,
     doctype: str,
@@ -293,6 +304,7 @@ def download_one(
     overwrite: bool = False,
     filename_template: str = DEFAULT_FILENAME_TEMPLATE,
     customer_regex: str | None = None,
+    perjanjian_regex: str | None = None,
 ) -> DownloadResult:
     if not doctype or not doctype.strip():
         raise ValueError("doctype tidak boleh kosong")
@@ -301,9 +313,10 @@ def download_one(
 
     out_dir = Path(out_dir)
     fmt_effective = fmt.strip() if fmt else DEFAULT_PRINT_FORMAT
-    uses_customer = _template_uses_customer(filename_template)
+    fields = _template_fields(filename_template)
 
-    if not uses_customer:
+    # ── tanpa field ekstraksi: cukup ID, cek skip tanpa download ──
+    if not fields:
         try:
             stem = _safe_filename(_render_filename(filename_template, name))
         except ValueError as e:
@@ -315,21 +328,22 @@ def download_one(
             except OSError:
                 size = 0
             return DownloadResult(
-                name=name,
-                ok=True,
-                path=dest,
-                bytes=size,
-                error="skip (sudah ada)",
-                skipped=True,
+                name=name, ok=True, path=dest, bytes=size,
+                error="skip (sudah ada)", skipped=True,
             )
 
-    cache: dict[str, str] = {}
-    if uses_customer:
+    # ── coba cache dulu (biar nggak parse PDF ulang) ──
+    cache: dict[str, dict] = {}
+    if fields:
         cache = _load_name_cache(out_dir)
-        cached = cache.get(name)
-        if cached:
+        entry = cache.get(name)
+        if entry and all(entry.get(f) for f in fields):
             try:
-                stem = _safe_filename(_render_filename(filename_template, name, cached))
+                stem = _safe_filename(_render_filename(
+                    filename_template, name,
+                    customer=entry.get("customer"),
+                    perjanjian=entry.get("perjanjian"),
+                ))
                 dest = out_dir / f"{stem}.pdf"
                 if dest.is_file() and not overwrite:
                     try:
@@ -337,17 +351,15 @@ def download_one(
                     except OSError:
                         size = 0
                     return DownloadResult(
-                        name=name,
-                        ok=True,
-                        path=dest,
-                        bytes=size,
-                        error="skip (sudah ada)",
-                        skipped=True,
-                        customer=cached,
+                        name=name, ok=True, path=dest, bytes=size,
+                        error="skip (sudah ada)", skipped=True,
+                        customer=entry.get("customer"),
+                        perjanjian=entry.get("perjanjian"),
                     )
             except ValueError:
                 pass
 
+    # ── download PDF ──
     try:
         data = client.download_pdf_kartu_piutang(
             doctype, name, fmt_effective, no_letterhead
@@ -361,60 +373,69 @@ def download_one(
         return DownloadResult(name=name, ok=False, error="response kosong")
     if not _looks_like_pdf(data):
         return DownloadResult(
-            name=name,
-            ok=False,
+            name=name, ok=False,
             error=f"bukan PDF (server mengembalikan): {_error_snippet(data)}",
         )
 
     customer: str | None = None
+    perjanjian: str | None = None
     extraction_failed = False
-    if uses_customer:
-        customer = _extract_customer_name(data, customer_regex)
-        if not customer:
+    if fields:
+        extracted = _extract_fields(data, customer_regex)
+        customer = extracted["customer"]
+        if perjanjian_regex:
+            try:
+                rx = re.compile(perjanjian_regex, re.IGNORECASE)
+                text = _extract_pdf_text(data) or ""
+                m = rx.search(text)
+                if m:
+                    perjanjian = (m.group(1) if m.groups() else m.group(0)).strip()
+            except re.error:
+                pass
+        if not perjanjian:
+            perjanjian = extracted["perjanjian"]
+        missing = [f for f in fields if not extracted.get(f)]
+        if missing:
             if _PdfReader is None:
                 return DownloadResult(
-                    name=name,
-                    ok=False,
+                    name=name, ok=False,
                     error=(
-                        "template '{customer}' butuh modul 'pypdf' "
-                        "(install: pip install pypdf)"
+                        "template '{customer}'/'{perjanjian}' butuh modul "
+                        "'pypdf' (install: pip install pypdf)"
                     ),
                 )
-            customer = name
             extraction_failed = True
 
     try:
-        stem = _safe_filename(_render_filename(filename_template, name, customer))
+        stem = _safe_filename(_render_filename(
+            filename_template, name, customer=customer, perjanjian=perjanjian
+        ))
     except ValueError as e:
-        return DownloadResult(name=name, ok=False, error=str(e), customer=customer)
+        return DownloadResult(
+            name=name, ok=False, error=str(e),
+            customer=customer, perjanjian=perjanjian,
+        )
 
     dest = out_dir / f"{stem}.pdf"
-
     if dest.is_file() and not overwrite:
         try:
             size = dest.stat().st_size
         except OSError:
             size = 0
-        if uses_customer and customer and not extraction_failed:
-            cache[name] = customer
+        if fields and not extraction_failed:
+            cache[name] = {"customer": customer, "perjanjian": perjanjian}
             _save_name_cache(out_dir, cache)
         return DownloadResult(
-            name=name,
-            ok=True,
-            path=dest,
-            bytes=size,
-            error="skip (sudah ada)",
-            skipped=True,
-            customer=customer,
+            name=name, ok=True, path=dest, bytes=size,
+            error="skip (sudah ada)", skipped=True,
+            customer=customer, perjanjian=perjanjian,
         )
 
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         return DownloadResult(
-            name=name,
-            ok=False,
-            error=f"gagal buat folder {out_dir}: {e}",
+            name=name, ok=False, error=f"gagal buat folder {out_dir}: {e}",
         )
 
     tmp = dest.with_suffix(dest.suffix + ".part")
@@ -425,12 +446,7 @@ def download_one(
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
-        return DownloadResult(
-            name=name,
-            ok=False,
-            error=f"gagal tulis {dest.name}: {e}",
-        )
-
+        return DownloadResult(name=name, ok=False, error=f"gagal tulis {dest.name}: {e}")
     try:
         tmp.replace(dest)
     except OSError as e:
@@ -438,26 +454,17 @@ def download_one(
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
-        return DownloadResult(
-            name=name,
-            ok=False,
-            error=f"gagal pindahkan file: {e}",
-        )
+        return DownloadResult(name=name, ok=False, error=f"gagal pindahkan file: {e}")
 
-    if uses_customer and customer and not extraction_failed:
-        cache[name] = customer
+    if fields and not extraction_failed:
+        cache[name] = {"customer": customer, "perjanjian": perjanjian}
         _save_name_cache(out_dir, cache)
 
     return DownloadResult(
-        name=name,
-        ok=True,
-        path=dest,
-        bytes=len(data),
-        customer=customer,
+        name=name, ok=True, path=dest, bytes=len(data),
+        customer=customer, perjanjian=perjanjian,
         extraction_failed=extraction_failed,
     )
-
-
 
 
 @dataclass
@@ -485,21 +492,19 @@ def download_range(
     overwrite: bool = False,
     filename_template: str = DEFAULT_FILENAME_TEMPLATE,
     customer_regex: str | None = None,
+    perjanjian_regex: str | None = None,
     on_progress: Callable[[int, int, DownloadResult], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> BatchSummary:
     names_list = list(names)
     total = len(names_list)
     summary = BatchSummary(total=total)
-
     if delay_ms < 0:
         delay_ms = 0
-
     for i, name in enumerate(names_list, 1):
         if should_stop and should_stop():
             summary.aborted = True
             break
-
         result = download_one(
             client=client,
             doctype=doctype,
@@ -510,8 +515,8 @@ def download_range(
             overwrite=overwrite,
             filename_template=filename_template,
             customer_regex=customer_regex,
+            perjanjian_regex=perjanjian_regex,
         )
-
         summary.results.append(result)
         if result.ok and result.skipped:
             summary.skipped += 1
@@ -520,17 +525,14 @@ def download_range(
             summary.ok += 1
         else:
             summary.failed += 1
-
         if on_progress:
             try:
                 on_progress(i, total, result)
             except Exception:
                 pass
-
         if delay_ms > 0 and i < total:
             if should_stop and should_stop():
                 summary.aborted = True
                 break
             time.sleep(delay_ms / 1000.0)
-
     return summary

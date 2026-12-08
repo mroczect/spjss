@@ -72,7 +72,7 @@ class DashboardPage(Page):
         self.e_filename.grid(row=2, column=1, sticky="ew", padx=8, pady=4)
         ttk.Label(
             form,
-            text="contoh: Surat Peringatan {name}  |  {customer}",
+            text="contoh: {name} {perjanjian} {customer}",
         ).grid(row=2, column=2, sticky="w")
 
         ttk.Label(form, text="Start ID").grid(row=3, column=0, sticky="w", pady=4)
@@ -385,11 +385,13 @@ class DashboardPage(Page):
 
         if "{" in filename_template or "}" in filename_template:
             try:
-                filename_template.format(name="TEST", customer="TEST")
+                filename_template.format(
+                    name="TEST", customer="TEST", perjanjian="TEST"
+                )
             except (KeyError, IndexError, ValueError) as e:
                 self.lbl_form_error.config(
                     text=f"Filename template invalid: {e}. "
-                    f"Use only {{name}} and {{customer}}."
+                    f"Use only {{name}}, {{customer}}, {{perjanjian}}."
                 )
                 return None
 
@@ -637,6 +639,8 @@ class DashboardPage(Page):
             password=s["password"],
             insecure_ssl=s["insecure_ssl"],
         )
+        customer_regex=s.get("customer_regex") or None,
+        perjanjian_regex=s.get("perjanjian_regex") or None,
         self.app.queue.put(("run.login", None))
         try:
             client.authenticate()
@@ -698,15 +702,14 @@ class DashboardPage(Page):
                     self._log(f"[{i}/{total}] {r.name}  skipped (already exists)")
                 else:
                     kb = r.bytes / 1024.0
+                    tag = " ".join(x for x in (getattr(r, "perjanjian", None), r.customer) if x)
                     if getattr(r, "extraction_failed", False):
                         self._log(
                             f"[{i}/{total}] {r.name}  ok  {kb:.1f} KB  "
-                            f"(nama customer tidak terbaca, fallback ke ID)"
+                            f"(nama/perjanjian tidak terbaca, sebagian nama file dikosongkan)"
                         )
-                    elif getattr(r, "customer", None) and r.customer != r.name:
-                        self._log(
-                            f"[{i}/{total}] {r.name}  ok  {kb:.1f} KB  ({r.customer})"
-                        )
+                    elif tag:
+                        self._log(f"[{i}/{total}] {r.name}  ok  {kb:.1f} KB  ({tag})")
                     else:
                         self._log(f"[{i}/{total}] {r.name}  ok  {kb:.1f} KB")
             else:
