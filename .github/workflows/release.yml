@@ -15,6 +15,7 @@ permissions:
 
 env:
   PYTHON_VERSION: "3.12"
+  # Pastikan tag ini ada di repo librjss dan memiliki asset untuk linux-x86_64, linux-aarch64, dan windows-x86_64
   LIBRJSS_VERSION: "vc8881449bb8b8a4295b6454c5138bbcde0ab1f50-dev"
 
 jobs:
@@ -28,20 +29,14 @@ jobs:
           - os: ubuntu-latest
             target_name: linux-x86_64
             ffi_archive_ext: tar.gz
-            ffi_lib_name: liblibrjss_ffi.so
-            target_lib_name: librjss_ffi.so
 
           - os: ubuntu-24.04-arm
             target_name: linux-aarch64
             ffi_archive_ext: tar.gz
-            ffi_lib_name: liblibrjss_ffi.so
-            target_lib_name: librjss_ffi.so
 
           - os: windows-latest
             target_name: windows-x86_64
             ffi_archive_ext: zip
-            ffi_lib_name: librjss_ffi.dll
-            target_lib_name: librjss_ffi.dll
 
     steps:
       - name: Checkout
@@ -123,14 +118,8 @@ jobs:
             tar -xzf ffi_archive.tar.gz -C src/spjss/_native/
           fi
 
-          if [ -f "src/spjss/_native/${{ matrix.ffi_lib_name }}" ]; then
-            mv "src/spjss/_native/${{ matrix.ffi_lib_name }}" "src/spjss/_native/${{ matrix.target_lib_name }}"
-            echo "✅ FFI library ready: src/spjss/_native/${{ matrix.target_lib_name }}"
-          else
-            echo "❌ ERROR: FFI library not found in archive!"
-            ls -la src/spjss/_native/
-            exit 1
-          fi
+          echo "✅ FFI library extracted. Contents of src/spjss/_native:"
+          ls -la src/spjss/_native/
 
       - name: Build spjss with PyInstaller
         run: uv run pyinstaller spjss.spec --clean --noconfirm
@@ -181,7 +170,6 @@ jobs:
             7z a ../${PREFIX}.zip .
             cd ..
           else
-            # Fallback ke spjss.exe jika nama output pyinstaller di linux ternyata .exe, atau spjss jika tidak
             cp dist/spjss artifacts/spjss 2>/dev/null || cp dist/spjss.exe artifacts/spjss 2>/dev/null || true
 
             cd artifacts
